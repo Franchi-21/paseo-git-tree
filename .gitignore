@@ -1,0 +1,13 @@
+node_modules/
+.stryker-tmp/
+reports/
+.env
+.env.*
+!.env.example
+.agents/
+skills-lock.json
+.DS_Store
+Thumbs.db
+*.log
+.idea/
+.vscode/

@@ -1,0 +1,14 @@
+{
+  "id": "git-tree",
+  "name": "Git Tree",
+  "description": "Commit graph, branches, and working tree status for each workspace",
+  "icon": "assets/icon.png",
+  "media": [
+    "assets/screenshot-desktop.png",
+    "assets/screenshot-search.png",
+    "assets/screenshot-branches.png"
+  ],
+  "requirements": {
+    "paseo": ">=0.21.5"
+  }
+}
