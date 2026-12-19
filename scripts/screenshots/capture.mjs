@@ -11,6 +11,8 @@ const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, "../..");
 const ASSETS_DIR = path.join(REPO_ROOT, "assets");
 const LANGUAGES = ["en", "es"];
+const SCENES = ["overview", "search", "days", "rescue"];
+const capturedThisRun = new Set();
 const WORKSPACE_PATH = "/srv/tienda-online";
 const VIEWPORT = { width: 1782, height: 990 };
 
@@ -235,6 +237,53 @@ async function stopProcessTree(child, homeDir, port) {
   }
 }
 
+function validateManifestMedia() {
+  const manifestPath = path.join(REPO_ROOT, "paseo-plugin.json");
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  const expectedEn = SCENES.map((scene) => `assets/screenshot-${scene}-en.png`);
+  const expectedEs = SCENES.map((scene) => `assets/screenshot-${scene}-es.png`);
+  const actualEn = manifest.media ?? [];
+  const actualEs = manifest.translations?.es?.media ?? [];
+  const errors = [];
+  if (JSON.stringify(actualEn) !== JSON.stringify(expectedEn)) {
+    errors.push(
+      `paseo-plugin.json media must be exactly:\n  ${expectedEn.join("\n  ")}\nfound:\n  ${actualEn.join("\n  ")}`,
+    );
+  }
+  if (JSON.stringify(actualEs) !== JSON.stringify(expectedEs)) {
+    errors.push(
+      `paseo-plugin.json translations.es.media must be exactly:\n  ${expectedEs.join("\n  ")}\nfound:\n  ${actualEs.join("\n  ")}`,
+    );
+  }
+  const expectedFiles = new Set([...expectedEn, ...expectedEs]);
+  for (const relativePath of expectedFiles) {
+    const absolutePath = path.join(REPO_ROOT, relativePath);
+    if (!capturedThisRun.has(relativePath)) {
+      errors.push(`Scene was not captured in this run: ${relativePath}`);
+    }
+    if (!fs.existsSync(absolutePath) || fs.statSync(absolutePath).size === 0) {
+      errors.push(`Missing or empty generated screenshot: ${relativePath}`);
+    }
+  }
+  const declaredNames = new Set([
+    manifest.icon,
+    ...actualEn,
+    ...actualEs,
+  ].filter(Boolean).map((entry) => entry.replace(/^assets\//, "")));
+  const extraFiles = fs
+    .readdirSync(ASSETS_DIR)
+    .filter((name) => /^screenshot-.*\.(png|jpe?g|webp|gif|mp4|webm)$/i.test(name))
+    .filter((name) => !declaredNames.has(name));
+  if (extraFiles.length > 0) {
+    errors.push(
+      `Unreferenced screenshot assets in assets/ (remove or add to manifest):\n  ${extraFiles.join("\n  ")}`,
+    );
+  }
+  if (errors.length > 0) {
+    throw new Error(`Screenshot manifest validation failed:\n- ${errors.join("\n- ")}`);
+  }
+}
+
 function assertSanitized(text, context) {
   const forbidden = [
     [context.tempRoot, "temporary screenshot directory"],
@@ -258,6 +307,7 @@ async function saveScreenshot(page, name, language, context) {
   assertSanitized(text, context);
   const outputPath = path.join(ASSETS_DIR, `screenshot-${name}-${language}.png`);
   await page.screenshot({ path: outputPath });
+  capturedThisRun.add(path.relative(REPO_ROOT, outputPath));
   log(`saved ${path.relative(REPO_ROOT, outputPath)}`);
 }
 
@@ -485,7 +535,18 @@ async function main() {
   fs.mkdirSync(baseTmp, { recursive: true });
   const tempRoot = fs.mkdtempSync(path.join(baseTmp, "run-"));
   fs.mkdirSync(ASSETS_DIR, { recursive: true });
-  const browser = await chromium.launch({ headless: true });
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: true });
+  } catch (error) {
+    if (/Executable doesn't exist|Please run the following command/i.test(String(error?.message))) {
+      throw new Error(
+        "Chromium is not installed for Playwright. Run `npx playwright install chromium` and retry `npm run screenshots`.",
+        { cause: error },
+      );
+    }
+    throw error;
+  }
   try {
     for (const language of LANGUAGES) {
       await captureLanguage({
@@ -496,6 +557,8 @@ async function main() {
         useMount: true,
       });
     }
+    validateManifestMedia();
+    log("manifest media validated for all scenes and languages");
   } finally {
     await browser.close().catch(() => {});
     if (process.env.KEEP_SCREENSHOT_TMP === "1") {

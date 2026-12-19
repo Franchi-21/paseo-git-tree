@@ -14,8 +14,9 @@ description: "Use when bumping this project's version, writing release notes for
   1. Classify changes since last version.
   2. Update `VERSION`.
   3. Sync `package.json` + `package-lock.json`.
-  4. Create `versions/<slug>.md` using the `md-compressor` skill: sections in order: `Breaking Changes` (omit if none; state break + migration), `Important Changes`, `Minor Changes`. English, concise, one line per change; preserve paths/commands/versions/negations.
-  5. Run `npm run typecheck` + `npm test`.
-  6. Commit `chore: release X.Y.Z`; push `main` -> `.github/workflows/release.yml` creates tag `vX.Y.Z` + GitHub Release from `versions/<slug>.md` (idempotent: skips if release exists).
+  4. If there were user-facing changes since the last release, follow the `feature-screenshots` skill first: regenerate and inspect EN/ES screenshots and update `paseo-plugin.json` + overrides before cutting the release.
+  5. Create `versions/<slug>.md` using the `md-compressor` skill: sections in order: `Breaking Changes` (omit if none; state break + migration), `Important Changes`, `Minor Changes`. English, concise, one line per change; preserve paths/commands/versions/negations.
+  6. Run `npm run typecheck` + `npm test`.
+  7. Commit `chore: release X.Y.Z`; push `main` -> `.github/workflows/release.yml` creates tag `vX.Y.Z` + GitHub Release from `versions/<slug>.md` (idempotent: skips if release exists).
 - NEVER edit a released version file, tag, or release.
 - NEVER bump only one version file.
