@@ -10,7 +10,7 @@ Complete before publishing:
 - `package.json`: uses `name: "git-tree"`, `version: "0.0.0"`, `private: true`. For npm: define publishable scoped name, set real version, remove `private`, add `repository`.
 - `OVERVIEW.md`: listing page. MUST NOT contain installation commands (`paseo plugin add`, `npm install`, `npm i`); validator rejects them.
 - No runtime dependencies: all `devDependencies` host-provided/dev tooling. Paseo compiles TypeScript -> no `build`/shrinkwrap needed. If runtime dependency added later: generate lock.
-- `.agents/` + `skills-lock.json`: local dev tooling; ignored by `.gitignore`; excluded from npm package via `package.json` `files`.
+- `.agents/skills/impeccable/` + `skills-lock.json`: local dev tooling; ignored by `.gitignore`; excluded from npm package via `package.json` `files`.
 
 ## 2. Complete the listing and assets
 

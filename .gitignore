@@ -1,10 +1,10 @@
 node_modules/
+.agents/skills/impeccable/
 .stryker-tmp/
 reports/
 .env
 .env.*
 !.env.example
-.agents/
 skills-lock.json
 .DS_Store
 Thumbs.db
