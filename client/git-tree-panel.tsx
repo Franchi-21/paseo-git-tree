@@ -28,6 +28,7 @@ import {
   GitTreeLanguageOverlay,
 } from "./git-tree-cards";
 import { GraphRowView } from "./git-tree-graph-row";
+import { GitTreeRescueOverlay } from "./git-tree-rescue";
 import {
   COMMITS_PAGE_SIZE,
   JUMP_HIGHLIGHT_MS,
@@ -92,6 +93,7 @@ export function GitTreePanel({
   const [firstParent, setFirstParent] = useState(false);
   const [orderMenuOpen, setOrderMenuOpen] = useState(false);
   const [languageMenuOpen, setLanguageMenuOpen] = useState(false);
+  const [rescueOpen, setRescueOpen] = useState(false);
   const [commitSearch, setCommitSearch] = useState("");
   const [debouncedCommitSearch, setDebouncedCommitSearch] = useState("");
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
@@ -654,6 +656,14 @@ export function GitTreePanel({
   };
   const handleOpenLanguage = () => {
     setLanguageMenuOpen(true);
+    setRescueOpen(false);
+    setOrderMenuOpen(false);
+    setBranchMenuOpen(false);
+    setBranchSearch("");
+  };
+  const handleOpenRescue = () => {
+    setRescueOpen(true);
+    setLanguageMenuOpen(false);
     setOrderMenuOpen(false);
     setBranchMenuOpen(false);
     setBranchSearch("");
@@ -935,6 +945,7 @@ export function GitTreePanel({
       languageMenuOpen={languageMenuOpen}
       refreshing={refreshing}
       onOpenLanguage={handleOpenLanguage}
+      onOpenRescue={handleOpenRescue}
       onRefresh={handleRefresh}
     />
   );
@@ -950,6 +961,18 @@ export function GitTreePanel({
       onSelectLanguage={handleSelectLanguage}
     />
   ) : null;
+
+  const rescueOverlay =
+    rescueOpen && data?.isGitRepo ? (
+      <GitTreeRescueOverlay
+        styles={styles}
+        theme={theme}
+        t={t}
+        directory={directory}
+        branches={data.branches.map((branch) => branch.name)}
+        onClose={() => setRescueOpen(false)}
+      />
+    ) : null;
 
   const metaError = query.isError
     ? query.error instanceof Error
@@ -1036,6 +1059,7 @@ export function GitTreePanel({
           {stateCard}
         </ScrollView>
         {languageOverlay}
+        {rescueOverlay}
       </View>
     );
   }
@@ -1148,6 +1172,7 @@ export function GitTreePanel({
         </View>
       )}
       {languageOverlay}
+      {rescueOverlay}
     </View>
   );
 }

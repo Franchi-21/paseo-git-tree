@@ -6,8 +6,10 @@
     "server/git.ts",
     "client/graph-layout.ts",
     "client/git-tree-helpers.ts",
+    "client/git-tree-rescue-helpers.ts",
     "client/git-tree-search-query.ts",
     "client/git-tree-filters.ts",
+    "shared/rescue-search.ts",
     "client/i18n.ts"
   ],
   "reporters": ["clear-text", "progress", "json"],

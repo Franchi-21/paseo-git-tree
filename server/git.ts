@@ -6,11 +6,17 @@ import type { RpcInput } from "@getpaseo/plugin";
 import type {
   GitCommit,
   GitCommitSearchFilters,
+  GitReflogEntry,
+  GitReflogKind,
+  GitRescueCommit,
   GitTreeErrorCode,
   gitTreeCommitsRpc,
+  gitTreeReflogRpc,
+  gitTreeRescueRpc,
   gitTreeRpc,
   gitTreeSearchRpc,
 } from "../shared/git-tree";
+import { matchesReflogSearch } from "../shared/rescue-search";
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_PAGE_SIZE = 200;
@@ -21,8 +27,19 @@ const MAX_SEARCH_MATCHES = 1000;
 const SEARCH_TIMEOUT_MS = 30_000;
 const FULL_SCAN_TIMEOUT_MS = 30_000;
 const FULL_SCAN_CACHE_LIMIT = 6;
+const DEFAULT_REFLOG_LIMIT = 100;
+const MAX_REFLOG_LIMIT = 500;
+const DEFAULT_RESCUE_LIMIT = 100;
+const MAX_RESCUE_LIMIT = 200;
+const MAX_RESCUE_HASHES = 500;
+const RESCUE_TIMEOUT_MS = 30_000;
+const RESCUE_METADATA_CHUNK = 100;
 const LOG_FORMAT =
   "--pretty=format:%H%x1f%P%x1f%h%x1f%an%x1f%ar%x1f%D%x1f%s%x1f%b%x1f%ct";
+const REFLOG_FORMAT =
+  "--format=%H%x1f%h%x1f%gD%x1f%gs%x1f%s%x1f%gn";
+const RESCUE_FORMAT =
+  "--format=%H%x1f%h%x1f%an%x1f%ar%x1f%ct%x1f%s";
 const AUTHOR_COLLATOR = new Intl.Collator("es", { sensitivity: "base", numeric: true });
 
 type CommitScanCacheEntry = {
@@ -65,6 +82,28 @@ type SearchResult = {
   commits: GitCommit[];
   hasMore: boolean;
   nextOffset: number;
+  error: string | null;
+  errorCode?: GitTreeErrorCode;
+};
+
+type ReflogPage = {
+  entries: GitReflogEntry[];
+  hasMore: boolean;
+  nextOffset: number;
+  error: string | null;
+  errorCode?: GitTreeErrorCode;
+};
+
+type RescueResult = {
+  commits: GitRescueCommit[];
+  truncated: boolean;
+  error: string | null;
+  errorCode?: GitTreeErrorCode;
+};
+
+type DanglingScan = {
+  hashes: string[];
+  truncated: boolean;
   error: string | null;
   errorCode?: GitTreeErrorCode;
 };
@@ -833,3 +872,235 @@ export async function searchGitCommits({
   });
 }
 
+export function classifyReflogAction(action: string): GitReflogKind {
+  if (/^commit\b/.test(action)) return "commit";
+  if (/^checkout:/.test(action)) return "checkout";
+  if (/^reset:/.test(action)) return "reset";
+  if (/^rebase\b/.test(action)) return "rebase";
+  if (/^merge\b/.test(action)) return "merge";
+  if (/^pull\b/.test(action)) return "pull";
+  if (/^branch:/.test(action)) return "branch";
+  return "other";
+}
+
+export function parseReflogOutput(raw: string): GitReflogEntry[] {
+  const entries: GitReflogEntry[] = [];
+  for (const record of raw.split("\x00")) {
+    if (!record.includes("\x1f")) continue;
+    const [fullHash = "", hash = "", selector = "", action = "", subject = "", actor = ""] =
+      record.split("\x1f");
+    if (!fullHash || !selector) continue;
+    const match = /^(.*)@\{(\d+)\}$/.exec(selector);
+    if (!match) continue;
+    const fullRef = match[1] ?? "";
+    if (fullRef !== "HEAD" && !fullRef.startsWith("refs/heads/")) continue;
+    const timestamp = Number.parseInt(match[2] ?? "", 10);
+    if (!Number.isFinite(timestamp)) continue;
+    entries.push({
+      fullHash,
+      hash,
+      ref: fullRef === "HEAD" ? "HEAD" : fullRef.slice("refs/heads/".length),
+      fullRef,
+      action,
+      kind: classifyReflogAction(action),
+      subject,
+      actor,
+      timestamp,
+    });
+  }
+  return entries;
+}
+
+function emptyReflog(offset: number, error: string | null = null): ReflogPage {
+  return { entries: [], hasMore: false, nextOffset: offset, error };
+}
+
+export async function loadGitReflog({
+  directory,
+  ref: requestedRef,
+  filters,
+  offset: requestedOffset,
+  limit: requestedLimit,
+}: RpcInput<typeof gitTreeReflogRpc>): Promise<ReflogPage> {
+  const offset = Math.max(0, Math.floor(requestedOffset ?? 0));
+  const limit = Math.min(
+    Math.max(1, Math.floor(requestedLimit ?? DEFAULT_REFLOG_LIMIT)),
+    MAX_REFLOG_LIMIT,
+  );
+  try {
+    const raw = await git(directory, [
+      "reflog",
+      "show",
+      "--all",
+      "--date=unix",
+      "-z",
+      REFLOG_FORMAT,
+    ]);
+    const entries = parseReflogOutput(raw)
+      .filter(
+        (entry) => !requestedRef || entry.ref === requestedRef || entry.fullRef === requestedRef,
+      )
+      .filter((entry) => !filters || matchesReflogSearch(entry, filters))
+      .sort((a, b) => b.timestamp - a.timestamp);
+    const page = entries.slice(offset, offset + limit);
+    const nextOffset = offset + page.length;
+    return {
+      entries: page,
+      hasMore: nextOffset < entries.length,
+      nextOffset,
+      error: null,
+    };
+  } catch (error) {
+    const message = errorMessage(error);
+    if (/not a git repository/i.test(message)) return emptyReflog(offset);
+    return emptyReflog(offset, message);
+  }
+}
+
+function scanDanglingCommits(directory: string): Promise<DanglingScan> {
+  return new Promise((resolve) => {
+    const child = spawn("git", ["-C", directory, "fsck", "--dangling", "--no-progress"], {
+      env: {
+        ...process.env,
+        LC_ALL: "C",
+        GIT_OPTIONAL_LOCKS: "0",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    const decoder = new StringDecoder("utf8");
+    const hashes: string[] = [];
+    let truncated = false;
+    let buffer = "";
+    let stderr = "";
+    let settled = false;
+
+    const finish = (error: string | null, errorCode?: GitTreeErrorCode) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (!child.killed) child.kill();
+      resolve({ hashes, truncated, error, ...(errorCode ? { errorCode } : {}) });
+    };
+
+    const timer = setTimeout(() => {
+      finish(null, "rescueScanTimeout");
+    }, RESCUE_TIMEOUT_MS);
+
+    const processLine = (rawLine: string) => {
+      const match = /^dangling commit ([0-9a-f]{40,64})$/.exec(rawLine.trim());
+      if (!match) return;
+      const hash = match[1] ?? "";
+      if (!hash) return;
+      if (hashes.length >= MAX_RESCUE_HASHES) {
+        truncated = true;
+        return;
+      }
+      if (!hashes.includes(hash)) hashes.push(hash);
+    };
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (settled) return;
+      buffer += decoder.write(chunk);
+      let boundary = buffer.indexOf("\n");
+      while (boundary !== -1) {
+        processLine(buffer.slice(0, boundary));
+        buffer = buffer.slice(boundary + 1);
+        boundary = buffer.indexOf("\n");
+      }
+    });
+
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+      if (stderr.length > 4096) stderr = stderr.slice(-4096);
+    });
+
+    child.on("error", (error) => {
+      finish(errorMessage(error));
+    });
+
+    child.on("close", (code) => {
+      if (settled) return;
+      buffer += decoder.end();
+      if (buffer.length > 0) processLine(buffer);
+      if (code === 0) {
+        finish(null);
+        return;
+      }
+      const message = stderr.trim();
+      if (/not a git repository/i.test(message)) {
+        finish(null);
+        return;
+      }
+      finish(message || `git fsck exited with code ${code ?? "unknown"}`);
+    });
+  });
+}
+
+function parseRescueOutput(raw: string): GitRescueCommit[] {
+  const commits: GitRescueCommit[] = [];
+  for (const record of raw.split("\x00")) {
+    if (!record.includes("\x1f")) continue;
+    const [fullHash = "", hash = "", author = "", date = "", timestampRaw = "", subject = ""] =
+      record.split("\x1f");
+    const timestamp = Number.parseInt(timestampRaw, 10);
+    if (!fullHash || !Number.isFinite(timestamp)) continue;
+    commits.push({ fullHash, hash, subject, author, date, timestamp });
+  }
+  return commits;
+}
+
+async function loadRescueMetadata(
+  directory: string,
+  hashes: string[],
+): Promise<GitRescueCommit[]> {
+  const commits: GitRescueCommit[] = [];
+  for (let index = 0; index < hashes.length; index += RESCUE_METADATA_CHUNK) {
+    const chunk = hashes.slice(index, index + RESCUE_METADATA_CHUNK);
+    const raw = await git(directory, [
+      "log",
+      "--no-walk=unsorted",
+      "--date=relative",
+      "-z",
+      RESCUE_FORMAT,
+      ...chunk,
+    ]);
+    commits.push(...parseRescueOutput(raw));
+  }
+  return commits;
+}
+
+export async function loadGitRescue({
+  directory,
+  limit: requestedLimit,
+}: RpcInput<typeof gitTreeRescueRpc>): Promise<RescueResult> {
+  const limit = Math.min(
+    Math.max(1, Math.floor(requestedLimit ?? DEFAULT_RESCUE_LIMIT)),
+    MAX_RESCUE_LIMIT,
+  );
+  try {
+    const scan = await scanDanglingCommits(directory);
+    if (scan.error || scan.errorCode) {
+      return {
+        commits: [],
+        truncated: false,
+        error: scan.error,
+        ...(scan.errorCode ? { errorCode: scan.errorCode } : {}),
+      };
+    }
+    const commits = await loadRescueMetadata(directory, scan.hashes);
+    const sorted = commits.slice().sort((a, b) => b.timestamp - a.timestamp);
+    const limited = sorted.slice(0, limit);
+    return {
+      commits: limited,
+      truncated: scan.truncated || sorted.length > limit,
+      error: null,
+    };
+  } catch (error) {
+    const message = errorMessage(error);
+    if (/not a git repository/i.test(message)) {
+      return { commits: [], truncated: false, error: null };
+    }
+    return { commits: [], truncated: false, error: message };
+  }
+}

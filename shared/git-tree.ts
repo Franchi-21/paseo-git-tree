@@ -50,6 +50,7 @@ export type GitCommitSearchFilters = z.infer<typeof gitCommitSearchFilters>;
 export const gitTreeErrorCode = z.enum([
   "historySortTimeout",
   "searchTimeout",
+  "rescueScanTimeout",
 ]);
 export type GitTreeErrorCode = z.infer<typeof gitTreeErrorCode>;
 
@@ -88,6 +89,84 @@ export const gitTreeCommitsRpc = defineRpc({
     commits: z.array(gitCommit),
     hasMore: z.boolean(),
     nextOffset: z.number().int().min(0),
+    error: z.string().nullable(),
+    errorCode: gitTreeErrorCode.nullable().optional(),
+  }),
+});
+
+export const gitReflogKind = z.enum([
+  "commit",
+  "checkout",
+  "reset",
+  "rebase",
+  "merge",
+  "pull",
+  "branch",
+  "other",
+]);
+export type GitReflogKind = z.infer<typeof gitReflogKind>;
+
+export const gitReflogEntry = z.object({
+  fullHash: z.string(),
+  hash: z.string(),
+  ref: z.string(),
+  fullRef: z.string(),
+  action: z.string(),
+  kind: gitReflogKind,
+  subject: z.string(),
+  actor: z.string(),
+  timestamp: z.number().int(),
+});
+
+export type GitReflogEntry = z.infer<typeof gitReflogEntry>;
+
+export const gitReflogSearchFilters = z.object({
+  text: z.array(z.string()).default([]),
+  exclude: z.array(z.string()).default([]),
+  actors: z.array(z.string()).default([]),
+  kinds: z.array(gitReflogKind).default([]),
+});
+
+export type GitReflogSearchFilters = z.infer<typeof gitReflogSearchFilters>;
+
+export const gitTreeReflogRpc = defineRpc({
+  name: "git-tree.reflog",
+  input: z.object({
+    directory: z.string().min(1),
+    ref: z.string().min(1).optional(),
+    filters: gitReflogSearchFilters.optional(),
+    offset: z.number().int().min(0).optional(),
+    limit: z.number().int().min(1).max(500).optional(),
+  }),
+  output: z.object({
+    entries: z.array(gitReflogEntry),
+    hasMore: z.boolean(),
+    nextOffset: z.number().int().min(0),
+    error: z.string().nullable(),
+    errorCode: gitTreeErrorCode.nullable().optional(),
+  }),
+});
+
+export const gitRescueCommit = z.object({
+  fullHash: z.string(),
+  hash: z.string(),
+  subject: z.string(),
+  author: z.string(),
+  date: z.string(),
+  timestamp: z.number().int(),
+});
+
+export type GitRescueCommit = z.infer<typeof gitRescueCommit>;
+
+export const gitTreeRescueRpc = defineRpc({
+  name: "git-tree.rescue",
+  input: z.object({
+    directory: z.string().min(1),
+    limit: z.number().int().min(1).max(200).optional(),
+  }),
+  output: z.object({
+    commits: z.array(gitRescueCommit),
+    truncated: z.boolean(),
     error: z.string().nullable(),
     errorCode: gitTreeErrorCode.nullable().optional(),
   }),

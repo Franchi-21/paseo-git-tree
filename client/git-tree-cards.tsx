@@ -209,6 +209,7 @@ export function GitTreeHeaderCard({
   languageMenuOpen,
   refreshing,
   onOpenLanguage,
+  onOpenRescue,
   onRefresh,
 }: {
   styles: GitTreeStyles;
@@ -226,6 +227,7 @@ export function GitTreeHeaderCard({
   languageMenuOpen: boolean;
   refreshing: boolean;
   onOpenLanguage: () => void;
+  onOpenRescue: () => void;
   onRefresh: () => void;
 }) {
   return (
@@ -240,6 +242,19 @@ export function GitTreeHeaderCard({
             {workspace.name} · {repoRoot ?? workspace.directory}
           </Text>
         </View>
+        {isGitRepo ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("rescueButton")}
+            style={styles.rescueButton}
+            onPress={onOpenRescue}
+          >
+            <Icon name="History" size={13} color={theme.colors.foregroundMuted} />
+            <Text numberOfLines={1} style={styles.rescueButtonText}>
+              {t("rescueButton")}
+            </Text>
+          </Pressable>
+        ) : null}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t("languageLabel")}

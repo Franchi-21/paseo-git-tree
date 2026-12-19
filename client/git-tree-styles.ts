@@ -121,6 +121,23 @@ export function createGitTreeStyles(
       fontSize: Math.max(10, sm - 1),
       fontWeight: "600" as const,
     },
+    rescueButton: {
+      flexShrink: 0,
+      flexDirection: "row" as const,
+      alignItems: "center" as const,
+      gap: 5,
+      paddingHorizontal: 8,
+      paddingVertical: 5,
+      borderRadius: 8,
+      backgroundColor: theme.colors.surface2,
+      borderWidth: 1,
+      borderColor: theme.colors.border,
+    },
+    rescueButtonText: {
+      color: theme.colors.foreground,
+      fontSize: Math.max(10, sm - 1),
+      fontWeight: "600" as const,
+    },
     languageOption: {
       flexDirection: "row" as const,
       alignItems: "center" as const,
@@ -209,6 +226,171 @@ export function createGitTreeStyles(
     languageOptions: {
       padding: 12,
       gap: 8,
+    },
+    rescueOverlay: {
+      padding: compact ? 8 : 24,
+    },
+    rescueDialog: {
+      width: "100%" as const,
+      maxWidth: 760,
+      ...(compact
+        ? { flex: 1, maxHeight: "100%" as const, borderRadius: 0 }
+        : { maxHeight: "90%" as const }),
+    },
+    rescueBodyScroll: {
+      flexShrink: 1,
+    },
+    rescueContent: {
+      padding: compact ? 12 : 16,
+      gap: 14,
+    },
+    rescueIntro: {
+      color: theme.colors.foregroundMuted,
+      fontSize: sm,
+      lineHeight: sm + 5,
+    },
+    rescueSection: {
+      gap: 10,
+    },
+    rescueSectionHeader: {
+      flexDirection: "row" as const,
+      alignItems: "center" as const,
+      gap: 8,
+    },
+    rescueSearchWrap: {
+      gap: 4,
+    },
+    rescueSearchHint: {
+      color: theme.colors.foregroundMuted,
+      fontSize: Math.max(10, sm - 1),
+    },
+    rescueChipsRow: {
+      flexDirection: "row" as const,
+      gap: 6,
+      paddingBottom: 2,
+    },
+    rescueChip: {
+      paddingHorizontal: 9,
+      paddingVertical: 5,
+      borderRadius: 999,
+      backgroundColor: theme.colors.surface1,
+      borderWidth: 1,
+      borderColor: theme.colors.border,
+    },
+    rescueChipActive: {
+      backgroundColor: theme.colors.surface2,
+      borderColor: theme.colors.accent,
+    },
+    rescueChipText: {
+      color: theme.colors.foregroundMuted,
+      fontSize: Math.max(10, sm - 1),
+      fontWeight: "600" as const,
+    },
+    rescueChipTextActive: {
+      color: theme.colors.accent,
+      fontWeight: "700" as const,
+    },
+    rescueRow: {
+      padding: 10,
+      borderRadius: 9,
+      borderWidth: 1,
+      borderColor: theme.colors.border,
+      backgroundColor: theme.colors.surface1,
+      gap: 6,
+    },
+    rescueRowHeader: {
+      flexDirection: "row" as const,
+      flexWrap: "wrap" as const,
+      alignItems: "center" as const,
+      gap: 6,
+    },
+    rescueKindBadge: {
+      paddingHorizontal: 6,
+      paddingVertical: 2,
+      borderRadius: 5,
+      borderWidth: 1,
+      backgroundColor: theme.colors.surface2,
+    },
+    rescueKindText: {
+      fontSize: Math.max(10, sm - 1),
+      fontWeight: "700" as const,
+    },
+    rescueRefBadge: {
+      paddingHorizontal: 6,
+      paddingVertical: 2,
+      borderRadius: 5,
+      borderWidth: 1,
+      borderColor: theme.colors.border,
+      backgroundColor: theme.colors.surface0,
+    },
+    rescueRefText: {
+      color: theme.colors.foregroundMuted,
+      fontSize: Math.max(10, sm - 1),
+      fontWeight: "600" as const,
+    },
+    rescueHash: {
+      fontFamily: monoFont,
+      color: theme.colors.accent,
+      fontSize: sm,
+      fontWeight: "700" as const,
+      writingDirection: "ltr" as const,
+    },
+    rescueHashFull: {
+      fontFamily: monoFont,
+      color: theme.colors.foregroundMuted,
+      fontSize: Math.max(10, code - 2),
+      writingDirection: "ltr" as const,
+    },
+    rescueDate: {
+      color: theme.colors.foregroundMuted,
+      fontSize: Math.max(10, sm - 1),
+    },
+    rescueAction: {
+      color: theme.colors.foreground,
+      fontSize: sm,
+      fontWeight: "600" as const,
+      writingDirection: "ltr" as const,
+    },
+    rescueSubject: {
+      color: theme.colors.foreground,
+      fontSize: sm,
+      lineHeight: sm + 4,
+    },
+    rescueMeta: {
+      color: theme.colors.foregroundMuted,
+      fontSize: Math.max(10, sm - 1),
+    },
+    rescueRowFooter: {
+      flexDirection: "row" as const,
+      alignItems: "center" as const,
+      flexWrap: "wrap" as const,
+      gap: 8,
+    },
+    rescueRowActions: {
+      flexDirection: "row" as const,
+      alignItems: "center" as const,
+      flexWrap: "wrap" as const,
+      gap: 6,
+    },
+    rescueCopyButton: {
+      paddingHorizontal: 8,
+      paddingVertical: 5,
+      borderRadius: 7,
+      backgroundColor: theme.colors.surface2,
+      borderWidth: 1,
+      borderColor: theme.colors.border,
+    },
+    rescueCopyText: {
+      color: theme.colors.foreground,
+      fontSize: Math.max(10, sm - 1),
+      fontWeight: "600" as const,
+    },
+    rescueStateText: {
+      color: theme.colors.foregroundMuted,
+      fontSize: sm,
+    },
+    rescueScanButtonDisabled: {
+      opacity: 0.6,
     },
     statsRow: {
       flexDirection: "row" as const,

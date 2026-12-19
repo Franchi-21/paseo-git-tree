@@ -32,6 +32,10 @@ describe("localizeError", () => {
       localizeError(translate, "raw git failure", "searchTimeout"),
       "translated:searchTimeout",
     );
+    assert.equal(
+      localizeError(translate, "raw git failure", "rescueScanTimeout"),
+      "translated:danglingTimeout",
+    );
   });
 
   test("passes through raw errors and handles missing values", () => {

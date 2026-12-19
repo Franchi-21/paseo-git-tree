@@ -44,6 +44,7 @@ export function localizeError(
 ): string | null {
   if (errorCode === "historySortTimeout") return t("historySortTimeout");
   if (errorCode === "searchTimeout") return t("searchTimeout");
+  if (errorCode === "rescueScanTimeout") return t("danglingTimeout");
   return error ?? null;
 }
 
