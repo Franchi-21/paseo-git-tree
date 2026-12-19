@@ -69,11 +69,14 @@ From plugin directory:
 npm test
 npm run mutation
 npm run typecheck
+npm run screenshots
 paseo plugin install <absolute-path-to-plugin>
 paseo plugin ls
 paseo plugin reload git-tree
 paseo plugin logs git-tree
 ```
+
+`npm run screenshots` regenerates the English/Spanish listing screenshots with Playwright against an isolated temporary Paseo daemon; see `docs/PUBLISHING.md` for prerequisites and details.
 
 Ensure plugins enabled for target daemon. Local-folder dev runs plugin from that folder: `paseo plugin reload git-tree` after source changes; `paseo plugin logs git-tree` for debugging.
 
