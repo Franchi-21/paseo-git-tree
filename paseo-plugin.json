@@ -4,10 +4,23 @@
   "description": "Commit graph, branches, and working tree status for each workspace",
   "icon": "assets/icon.png",
   "media": [
-    "assets/screenshot-desktop.png",
-    "assets/screenshot-search.png",
-    "assets/screenshot-branches.png"
+    "assets/screenshot-overview-en.png",
+    "assets/screenshot-search-en.png",
+    "assets/screenshot-days-en.png",
+    "assets/screenshot-rescue-en.png"
   ],
+  "translations": {
+    "es": {
+      "name": "Git Tree",
+      "description": "Grafo de commits, ramas y estado del árbol de trabajo para cada espacio de trabajo",
+      "media": [
+        "assets/screenshot-overview-es.png",
+        "assets/screenshot-search-es.png",
+        "assets/screenshot-days-es.png",
+        "assets/screenshot-rescue-es.png"
+      ]
+    }
+  },
   "requirements": {
     "paseo": ">=0.21.5"
   }
