@@ -19,7 +19,7 @@ Complete before publishing:
 
 Default screenshots must be in English under Paseo **Settings → Language → English**; localized screenshots belong in `translations.<locale>.media`. Screenshots use a synthetic sample repository with fictional authors, commit messages, and no private data.
 
-They are generated automatically with `npm run screenshots` (`scripts/screenshots/capture.mjs`):
+They are generated automatically with `npm run screenshots` (`scripts/screenshots/capture.mjs`). The project skill `.agents/skills/feature-screenshots/SKILL.md` requires this workflow for every visible feature change and before releases:
 
 - Playwright launches headless Chromium against a bundled Paseo web UI served by an isolated, temporary Paseo daemon (temporary home, free local port, `pluginsEnabled: true`, web UI enabled).
 - A deterministic fixture repository is generated with fixed authors, relative dates, branches, merges, tags, local upstream metadata, reflog entries, dangling commits, and working-tree changes. On Linux, user namespaces (`unshare -rm`) mount it at `/srv/tienda-online` so no host path or username appears in the UI.
