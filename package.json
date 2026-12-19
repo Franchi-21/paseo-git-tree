@@ -1,7 +1,7 @@
 {
   "name": "git-tree",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Commit graph, branches, and working tree status for each workspace",
   "files": [
     "paseo-plugin.json",
