@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import type { RpcInput } from "@getpaseo/plugin";
 import type {
   GitCommit,
+  GitCommitSearchFilters,
   GitTreeErrorCode,
   gitTreeCommitsRpc,
   gitTreeRpc,
@@ -16,11 +17,12 @@ const DEFAULT_PAGE_SIZE = 200;
 const MAX_PAGE_SIZE = 500;
 const DEFAULT_SEARCH_LIMIT = 100;
 const MAX_SEARCH_LIMIT = 200;
+const MAX_SEARCH_MATCHES = 1000;
 const SEARCH_TIMEOUT_MS = 30_000;
 const FULL_SCAN_TIMEOUT_MS = 30_000;
 const FULL_SCAN_CACHE_LIMIT = 6;
 const LOG_FORMAT =
-  "--pretty=format:%H%x1f%P%x1f%h%x1f%an%x1f%ar%x1f%D%x1f%s%x1f%b";
+  "--pretty=format:%H%x1f%P%x1f%h%x1f%an%x1f%ar%x1f%D%x1f%s%x1f%b%x1f%ct";
 const AUTHOR_COLLATOR = new Intl.Collator("es", { sensitivity: "base", numeric: true });
 
 type CommitScanCacheEntry = {
@@ -43,6 +45,7 @@ type Result = {
   branch: string | null;
   detached: boolean;
   head: string | null;
+  userName: string | null;
   statusHeader: string | null;
   status: { code: string; path: string }[];
   branches: Branch[];
@@ -61,13 +64,14 @@ type CommitPage = {
 type SearchResult = {
   commits: GitCommit[];
   hasMore: boolean;
+  nextOffset: number;
   error: string | null;
   errorCode?: GitTreeErrorCode;
 };
 
 type ParsedLogLine = Pick<
   GitCommit,
-  "hash" | "fullHash" | "parents" | "author" | "date" | "refs" | "subject" | "body"
+  "hash" | "fullHash" | "parents" | "author" | "date" | "timestamp" | "refs" | "subject" | "body"
 >;
 
 function emptyResult(error: string | null, isGitRepo = false): Result {
@@ -77,6 +81,7 @@ function emptyResult(error: string | null, isGitRepo = false): Result {
     branch: null,
     detached: false,
     head: null,
+    userName: null,
     statusHeader: null,
     status: [],
     branches: [],
@@ -137,6 +142,18 @@ function commitLogArgs(): string[] {
   ];
 }
 
+type HistoryOptions = {
+  noMerges?: boolean;
+  firstParent?: boolean;
+};
+
+function historyFilterArgs(options: HistoryOptions): string[] {
+  const args: string[] = [];
+  if (options.noMerges) args.push("--no-merges");
+  if (options.firstParent) args.push("--first-parent");
+  return args;
+}
+
 function parseLogLine(line: string): ParsedLogLine | null {
   if (!line.includes("\x1f")) return null;
   const [
@@ -148,14 +165,17 @@ function parseLogLine(line: string): ParsedLogLine | null {
     refsRaw = "",
     subject = "",
     bodyRaw = "",
+    timestampRaw = "",
   ] = line.split("\x1f");
   if (!fullHash) return null;
+  const timestamp = Number.parseInt(timestampRaw, 10);
   return {
     hash,
     fullHash,
     parents: parentsRaw.split(" ").filter((parent) => parent.length > 0),
     author,
     date,
+    timestamp: Number.isFinite(timestamp) ? timestamp : 0,
     refs: refsRaw
       .split(", ")
       .map((ref) => ref.trim())
@@ -229,9 +249,13 @@ function isUnbornHistoryError(message: string): boolean {
 function collectAllCommits(
   directory: string,
   refs: string[],
+  options: HistoryOptions = {},
 ): Promise<{ commits: GitCommit[]; error: string | null; errorCode?: GitTreeErrorCode }> {
   return new Promise((resolve) => {
-    const child = spawn("git", ["-C", directory, ...commitLogArgs(), ...refs], {
+    const child = spawn(
+      "git",
+      ["-C", directory, ...commitLogArgs(), ...historyFilterArgs(options), ...refs],
+      {
       env: {
         ...process.env,
         LC_ALL: "C",
@@ -304,13 +328,17 @@ function collectAllCommits(
 async function loadAllCommitsCached(
   directory: string,
   requestedBranch?: string,
+  options: HistoryOptions = {},
 ): Promise<{ commits: GitCommit[]; error: string | null; errorCode?: GitTreeErrorCode }> {
   const selection = await resolveLogSelection(directory, requestedBranch);
-  const cacheKey = `${directory}\u0000${selection.cacheKey}`;
+  const optionKey = `${options.noMerges ? "nm" : ""}${options.firstParent ? "fp" : ""}`;
+  const cacheKey = optionKey
+    ? `${directory}\u0000${selection.cacheKey}\u0000${optionKey}`
+    : `${directory}\u0000${selection.cacheKey}`;
   const cached = commitScanCache.get(cacheKey);
   if (cached) return { commits: cached.commits, error: null };
 
-  const result = await collectAllCommits(directory, selection.refs);
+  const result = await collectAllCommits(directory, selection.refs, options);
   if (result.error || result.errorCode || result.commits.length === 0) return result;
 
   while (commitScanCache.size >= FULL_SCAN_CACHE_LIMIT) {
@@ -332,6 +360,13 @@ export async function loadGitTree({
     }
 
     const repoRoot = (await git(directory, ["rev-parse", "--show-toplevel"])).trim();
+    let userName: string | null = null;
+    try {
+      const rawUserName = (await git(directory, ["config", "--get", "user.name"])).trim();
+      userName = rawUserName || null;
+    } catch {
+      userName = null;
+    }
 
     let branch: string | null = null;
     let detached = false;
@@ -395,6 +430,7 @@ export async function loadGitTree({
       branch,
       detached,
       head,
+      userName,
       statusHeader,
       status,
       branches,
@@ -414,6 +450,8 @@ export async function loadGitCommits({
   directory,
   branch: requestedBranch,
   order: requestedOrder,
+  noMerges,
+  firstParent,
   offset: requestedOffset,
   limit: requestedLimit,
 }: RpcInput<typeof gitTreeCommitsRpc>): Promise<CommitPage> {
@@ -423,10 +461,11 @@ export async function loadGitCommits({
     MAX_PAGE_SIZE,
   );
   const order = requestedOrder ?? "newest";
+  const historyOptions = { noMerges, firstParent };
 
-  if (order === "oldest" || order === "author") {
+  if (order === "oldest" || order === "author" || order === "day") {
     try {
-      const full = await loadAllCommitsCached(directory, requestedBranch);
+      const full = await loadAllCommitsCached(directory, requestedBranch, historyOptions);
       if (full.error || full.errorCode) return emptyPage(offset, full.error, full.errorCode);
 
       if (order === "oldest") {
@@ -443,9 +482,26 @@ export async function loadGitCommits({
         };
       }
 
+      if (order === "author") {
+        const sorted = full.commits
+          .slice()
+          .sort(
+            (a, b) =>
+              AUTHOR_COLLATOR.compare(a.author, b.author) || b.timestamp - a.timestamp,
+          );
+        const page = sorted.slice(offset, offset + limit);
+        const nextOffset = offset + page.length;
+        return {
+          commits: page,
+          hasMore: nextOffset < sorted.length,
+          nextOffset,
+          error: null,
+        };
+      }
+
       const sorted = full.commits
         .slice()
-        .sort((a, b) => AUTHOR_COLLATOR.compare(a.author, b.author));
+        .sort((a, b) => b.timestamp - a.timestamp);
       const page = sorted.slice(offset, offset + limit);
       const nextOffset = offset + page.length;
       return {
@@ -469,6 +525,7 @@ export async function loadGitCommits({
     try {
       raw = await git(directory, [
         ...commitLogArgs(),
+        ...historyFilterArgs(historyOptions),
         "--skip",
         String(offset),
         "-n",
@@ -501,35 +558,191 @@ export async function loadGitCommits({
   }
 }
 
+type ScoredSearchMatch = {
+  commit: GitCommit;
+  score: number;
+};
+
+function emptySearch(offset: number, error: string | null = null, errorCode?: GitTreeErrorCode): SearchResult {
+  return {
+    commits: [],
+    hasMore: false,
+    nextOffset: offset,
+    error,
+    ...(errorCode ? { errorCode } : {}),
+  };
+}
+
+function parseSearchBound(value: string | null | undefined, endOfDay: boolean): number | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const relative = /^(\d+)([hdw])$/i.exec(trimmed);
+  if (relative) {
+    const amount = Number(relative[1]);
+    const unit = (relative[2] ?? "d").toLowerCase();
+    const seconds = unit === "h" ? 3600 : unit === "d" ? 86400 : 604800;
+    return Math.floor(Date.now() / 1000) - amount * seconds;
+  }
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(trimmed);
+  const parsed = Date.parse(dateOnly ? `${trimmed}T00:00:00Z` : trimmed);
+  if (!Number.isFinite(parsed)) return null;
+  return Math.floor(parsed / 1000) + (dateOnly && endOfDay ? 86399 : 0);
+}
+
+function escapePathspecGlob(value: string): string {
+  return value.replace(/([\\*?[\]])/g, "\\$1");
+}
+
+export function buildCommitSearchPathspecs(paths: string[]): string[] {
+  return paths
+    .map((path) => path.trim())
+    .filter((path) => path.length > 0)
+    .map((path) => `:(icase)*${escapePathspecGlob(path)}*`);
+}
+
+export function commitMatchesSearchFilters(
+  commit: GitCommit,
+  filters: GitCommitSearchFilters,
+  afterTimestamp: number | null,
+  beforeTimestamp: number | null,
+): boolean {
+  const haystack = `${commit.hash} ${commit.fullHash} ${commit.subject} ${commit.body} ${commit.refs.join(" ")}`.toLowerCase();
+  const text = filters.text.map((token) => token.toLowerCase()).filter(Boolean);
+  const exclude = filters.exclude.map((token) => token.toLowerCase()).filter(Boolean);
+  if (text.some((token) => !haystack.includes(token))) return false;
+  if (exclude.some((token) => haystack.includes(token))) return false;
+  const authors = filters.authors.map((author) => author.toLowerCase()).filter(Boolean);
+  if (authors.length > 0) {
+    const author = commit.author.toLowerCase();
+    if (!authors.some((candidate) => author.includes(candidate))) return false;
+  }
+  if (filters.merge === "only" && commit.parents.length <= 1) return false;
+  if (filters.merge === "exclude" && commit.parents.length > 1) return false;
+  if (afterTimestamp !== null && commit.timestamp < afterTimestamp) return false;
+  if (beforeTimestamp !== null && commit.timestamp > beforeTimestamp) return false;
+  return true;
+}
+
+function scoreSearchMatch(commit: GitCommit, textTokens: string[]): number {
+  let score = 0;
+  const subject = commit.subject.toLowerCase();
+  const rest = `${commit.body} ${commit.refs.join(" ")}`.toLowerCase();
+  for (const token of textTokens) {
+    if (commit.fullHash.startsWith(token) || commit.hash.startsWith(token)) score += 100;
+    if (subject.includes(token)) score += 20;
+    if (rest.includes(token)) score += 5;
+  }
+  return score;
+}
+
+async function resolveSearchRefs(
+  directory: string,
+  branches: string[] | undefined,
+  requestedBranch?: string,
+): Promise<{ refs: string[]; empty: boolean }> {
+  if (branches && branches.length > 0) {
+    const refs: string[] = [];
+    for (const branch of branches) {
+      try {
+        const oid = (
+          await git(directory, [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            `refs/heads/${branch}^{commit}`,
+          ])
+        ).trim();
+        if (oid) refs.push(`refs/heads/${branch}`);
+      } catch {
+        // Branch does not exist; ignore it.
+      }
+    }
+    return { refs, empty: refs.length === 0 };
+  }
+  return { refs: await resolveLogRefs(directory, requestedBranch), empty: false };
+}
+
+function legacySearchFilters(query: string): GitCommitSearchFilters {
+  return {
+    text: query
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean),
+    exclude: [],
+    authors: [],
+    paths: [],
+    branches: [],
+    after: null,
+    before: null,
+    merge: "any",
+  };
+}
+
 export async function searchGitCommits({
   directory,
   branch: requestedBranch,
+  branches: requestedBranches,
   query,
+  filters: requestedFilters,
+  offset: requestedOffset,
   limit: requestedLimit,
 }: RpcInput<typeof gitTreeSearchRpc>): Promise<SearchResult> {
-  const tokens = query
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .filter(Boolean);
-  if (tokens.length === 0) {
-    return { commits: [], hasMore: false, error: null };
-  }
-
+  const offset = Math.max(0, Math.floor(requestedOffset ?? 0));
   const limit = Math.min(
     Math.max(1, Math.floor(requestedLimit ?? DEFAULT_SEARCH_LIMIT)),
     MAX_SEARCH_LIMIT,
   );
-
-  let refs: string[];
-  try {
-    refs = await resolveLogRefs(directory, requestedBranch);
-  } catch (error) {
-    return { commits: [], hasMore: false, error: errorMessage(error) };
+  const filters: GitCommitSearchFilters =
+    requestedFilters ??
+    legacySearchFilters(query ?? "");
+  const textTokens = filters.text.map((token) => token.toLowerCase()).filter(Boolean);
+  const hasCriteria =
+    textTokens.length > 0 ||
+    filters.exclude.length > 0 ||
+    filters.authors.length > 0 ||
+    filters.paths.length > 0 ||
+    filters.branches.length > 0 ||
+    filters.after !== null ||
+    filters.before !== null ||
+    filters.merge !== "any";
+  if (!hasCriteria) {
+    return { commits: [], hasMore: false, nextOffset: offset, error: null };
   }
 
+  const afterTimestamp = parseSearchBound(filters.after, false);
+  const beforeTimestamp = parseSearchBound(filters.before, true);
+  const pathspecs = buildCommitSearchPathspecs(filters.paths);
+
+  let refs: string[];
+  let emptyRefs = false;
+  try {
+    const branchFilters =
+      requestedBranches && requestedBranches.length > 0
+        ? requestedBranches
+        : filters.branches;
+    const selection = await resolveSearchRefs(
+      directory,
+      branchFilters.length > 0 ? branchFilters : undefined,
+      requestedBranch,
+    );
+    refs = selection.refs;
+    emptyRefs = selection.empty;
+  } catch (error) {
+    return emptySearch(offset, errorMessage(error));
+  }
+  if (emptyRefs) return emptySearch(offset);
+
   return new Promise<SearchResult>((resolve) => {
-    const child = spawn("git", ["-C", directory, ...commitLogArgs(), ...refs], {
+    const args = [
+      "-C",
+      directory,
+      ...commitLogArgs(),
+      ...refs,
+      ...(pathspecs.length > 0 ? ["--", ...pathspecs] : []),
+    ];
+    const child = spawn("git", args, {
       env: {
         ...process.env,
         LC_ALL: "C",
@@ -539,8 +752,7 @@ export async function searchGitCommits({
     });
 
     const decoder = new StringDecoder("utf8");
-    const commits: GitCommit[] = [];
-    let hasMore = false;
+    const matches: ScoredSearchMatch[] = [];
     let buffer = "";
     let stderr = "";
     let settled = false;
@@ -550,7 +762,18 @@ export async function searchGitCommits({
       settled = true;
       clearTimeout(timer);
       if (!child.killed) child.kill();
-      resolve({ commits, hasMore, error, ...(errorCode ? { errorCode } : {}) });
+      const sorted = matches.slice().sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        return b.commit.timestamp - a.commit.timestamp;
+      });
+      const page = sorted.slice(offset, offset + limit);
+      resolve({
+        commits: page.map((entry) => entry.commit),
+        hasMore: offset + page.length < sorted.length,
+        nextOffset: offset + page.length,
+        error,
+        ...(errorCode ? { errorCode } : {}),
+      });
     };
 
     const timer = setTimeout(() => {
@@ -561,14 +784,12 @@ export async function searchGitCommits({
       if (settled) return;
       const commit = parseLogLine(record);
       if (!commit) return;
-      const haystack = `${commit.hash} ${commit.fullHash} ${commit.subject} ${commit.body} ${commit.author} ${commit.refs.join(" ")}`.toLowerCase();
-      if (!tokens.every((token) => haystack.includes(token))) return;
-      if (commits.length >= limit) {
-        hasMore = true;
+      if (!commitMatchesSearchFilters(commit, filters, afterTimestamp, beforeTimestamp)) return;
+      if (matches.length >= MAX_SEARCH_MATCHES) {
         finish(null);
         return;
       }
-      commits.push(commit);
+      matches.push({ commit, score: scoreSearchMatch(commit, textTokens) });
     };
 
     child.stdout.on("data", (chunk: Buffer) => {
@@ -611,3 +832,4 @@ export async function searchGitCommits({
     });
   });
 }
+

@@ -454,17 +454,14 @@ describe("searchGitCommits", () => {
     assert.deepEqual(sameToken.commits, []);
   });
 
-  test("matches author, body, hashes, and refs", async () => {
+  test("matches body, hashes, and refs, and keeps author names out of free text", async () => {
     const { dir, c1, c2, c3 } = await createSearchRepo();
 
     const body = await searchGitCommits({ directory: dir, query: "retry" });
     assert.deepEqual(body.commits.map((entry) => entry.fullHash), [c1.fullHash]);
 
     const author = await searchGitCommits({ directory: dir, query: "alice" });
-    assert.deepEqual(
-      author.commits.map((entry) => entry.fullHash).sort(),
-      [c1.fullHash, c3.fullHash].sort(),
-    );
+    assert.deepEqual(author.commits, []);
 
     const hash = await searchGitCommits({ directory: dir, query: c2.hash });
     assert.deepEqual(hash.commits.map((entry) => entry.fullHash), [c2.fullHash]);

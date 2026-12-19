@@ -7,13 +7,13 @@ export type Translate = ReturnType<typeof useGitTreeI18n>["t"];
 
 export const COMMITS_PAGE_SIZE = 200;
 export const SEARCH_DEBOUNCE_MS = 250;
-export const SEARCH_RESULT_LIMIT = 100;
-export const MAX_VISIBLE_SEARCH_RESULTS = 50;
+export const SEARCH_PAGE_SIZE = 50;
 export const JUMP_HIGHLIGHT_MS = 2000;
-export const HISTORY_ORDER_OPTIONS: GitHistoryOrder[] = ["newest", "oldest", "author"];
+export const HISTORY_ORDER_OPTIONS: GitHistoryOrder[] = ["newest", "oldest", "day", "author"];
 export const ORDER_LABEL_KEYS: Record<GitHistoryOrder, MessageKey> = {
   newest: "orderNewest",
   oldest: "orderOldest",
+  day: "orderDay",
   author: "orderAuthor",
 };
 export const LANGUAGE_OPTIONS = [

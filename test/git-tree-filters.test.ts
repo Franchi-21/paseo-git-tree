@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
 import { describe, test } from "vitest";
-import type { GitCommit } from "../shared/git-tree";
+import type { GitCommit, GitCommitSearchFilters } from "../shared/git-tree";
 import {
   buildCommitSearchIndex,
+  buildHistoryGroups,
   commitSearchText,
   commitSearchTokens,
+  dayKey,
   filterBranches,
-  limitSearchResults,
-  matchCommitHashes,
+  highlightSegments,
+  matchCommitFilters,
 } from "../client/git-tree-filters";
-import { MAX_VISIBLE_SEARCH_RESULTS } from "../client/git-tree-helpers";
 
 function commit(id: string, overrides: Partial<GitCommit> = {}): GitCommit {
   return {
@@ -18,9 +19,24 @@ function commit(id: string, overrides: Partial<GitCommit> = {}): GitCommit {
     parents: [],
     author: "Alice Dev",
     date: "2 hours ago",
+    timestamp: 1_700_000_000,
     refs: [],
     subject: "Subject",
     body: "",
+    ...overrides,
+  };
+}
+
+function filters(overrides: Partial<GitCommitSearchFilters> = {}): GitCommitSearchFilters {
+  return {
+    text: [],
+    exclude: [],
+    authors: [],
+    paths: [],
+    branches: [],
+    after: null,
+    before: null,
+    merge: "any",
     ...overrides,
   };
 }
@@ -84,9 +100,10 @@ describe("commit search helpers", () => {
       refs: ["HEAD -> main", "tag: v1.0"],
     });
     const text = commitSearchText(entry);
-    for (const expected of ["aaaaaaa", "a".repeat(40), "fix login", "handles retry", "alice dev", "head -> main", "tag: v1.0"]) {
+    for (const expected of ["aaaaaaa", "a".repeat(40), "fix login", "handles retry", "head -> main", "tag: v1.0"]) {
       assert.ok(text.includes(expected), `expected haystack to include ${expected}`);
     }
+    assert.ok(!text.includes("alice dev"), "author should only be searchable with author:");
     assert.equal(text, text.toLowerCase());
   });
 
@@ -100,35 +117,146 @@ describe("commit search helpers", () => {
     assert.ok(index.get(second.fullHash)?.includes("second"));
   });
 
-  test("matches all tokens across commit fields and refs", () => {
+  test("matches text, excludes, authors, merge state, and dates", () => {
     const first = commit("a".repeat(40), {
       subject: "Fix login bug",
       body: "Retries on failure",
       author: "Alice Dev",
       refs: ["tag: v1.0"],
+      timestamp: 1_700_000_000,
+      parents: ["p1"],
     });
-    const second = commit("b".repeat(40), {
-      subject: "Add logout",
+    const merge = commit("b".repeat(40), {
+      subject: "Merge logout",
       author: "Bob Dev",
+      timestamp: 1_700_150_000,
+      parents: ["p1", "p2"],
     });
-    const commits = [first, second];
+    const root = commit("c".repeat(40), {
+      subject: "Initial",
+      author: "Carol Dev",
+      timestamp: 1_600_000_000,
+      parents: [],
+    });
+    const commits = [first, merge, root];
     const index = buildCommitSearchIndex(commits);
+    const now = 1_700_200_000;
 
-    assert.deepEqual([...matchCommitHashes(commits, index, ["fix", "bug"])], [first.fullHash]);
-    assert.deepEqual([...matchCommitHashes(commits, index, ["alice", "retries"])], [first.fullHash]);
-    assert.deepEqual([...matchCommitHashes(commits, index, ["v1.0"])], [first.fullHash]);
-    assert.deepEqual(matchCommitHashes(commits, index, []), new Set());
-    assert.deepEqual(matchCommitHashes(commits, index, ["missing"]), new Set());
+    assert.deepEqual(
+      [...matchCommitFilters(commits, index, filters({ text: ["fix", "bug"] }), now)],
+      [first.fullHash],
+    );
+    assert.deepEqual(
+      [...matchCommitFilters(commits, index, filters({ text: ["alice"] }), now)],
+      [],
+      "free text should not match the author",
+    );
+    assert.deepEqual(
+      [...matchCommitFilters(commits, index, filters({ text: ["retries"] }), now)],
+      [first.fullHash],
+    );
+    assert.deepEqual(
+      [...matchCommitFilters(commits, index, filters({ text: ["bug"], exclude: ["logout"] }), now)],
+      [first.fullHash],
+    );
+    assert.deepEqual(
+      [...matchCommitFilters(commits, index, filters({ authors: ["bob"] }), now)],
+      [merge.fullHash],
+    );
+    assert.deepEqual(
+      [...matchCommitFilters(commits, index, filters({ merge: "only" }), now)],
+      [merge.fullHash],
+    );
+    assert.deepEqual(
+      [...matchCommitFilters(commits, index, filters({ merge: "exclude" }), now)],
+      [first.fullHash, root.fullHash],
+    );
+    assert.deepEqual(
+      [...matchCommitFilters(commits, index, filters({ after: "2023-11-14", before: "2023-11-14" }), now)],
+      [first.fullHash],
+    );
+    assert.deepEqual(
+      [...matchCommitFilters(commits, index, filters({ after: "24h" }), now)],
+      [merge.fullHash],
+    );
+    assert.deepEqual([...matchCommitFilters(commits, index, filters(), now)], []);
+    assert.deepEqual(
+      [...matchCommitFilters(commits, index, filters({ text: ["missing"] }), now)],
+      [],
+    );
   });
 
-  test("limits visible search results and preserves order", () => {
-    const results = Array.from({ length: MAX_VISIBLE_SEARCH_RESULTS + 10 }, (_, index) => index);
-    const limited = limitSearchResults(results);
+  test("ignores paths and branches in client-side graph matching", () => {
+    const entry = commit("a".repeat(40), { subject: "Fix login" });
+    const index = buildCommitSearchIndex([entry]);
+    assert.deepEqual(
+      [...matchCommitFilters([entry], index, filters({ text: ["fix"], paths: ["only"] }), 0)],
+      [entry.fullHash],
+    );
+  });
+});
 
-    assert.equal(limited.length, MAX_VISIBLE_SEARCH_RESULTS);
-    assert.equal(limited[0], 0);
-    assert.equal(limited[limited.length - 1], MAX_VISIBLE_SEARCH_RESULTS - 1);
-    assert.deepEqual(limitSearchResults([1, 2, 3]), [1, 2, 3]);
-    assert.deepEqual(limitSearchResults([1, 2, 3], 2), [1, 2]);
+describe("history grouping and highlighting", () => {
+  test("computes local day keys with zero padding", () => {
+    const date = new Date(2024, 0, 5, 12, 30, 0);
+    assert.equal(dayKey(Math.floor(date.getTime() / 1000)), "2024-01-05");
+    const later = new Date(2024, 10, 15, 12, 30, 0);
+    assert.equal(dayKey(Math.floor(later.getTime() / 1000)), "2024-11-15");
+  });
+
+  test("groups consecutive commits by day and author", () => {
+    const dayOne = Math.floor(new Date(2024, 0, 5, 12).getTime() / 1000);
+    const dayTwo = Math.floor(new Date(2024, 0, 6, 12).getTime() / 1000);
+    const commits = [
+      commit("a".repeat(40), { author: "Alice", timestamp: dayOne, subject: "A1" }),
+      commit("b".repeat(40), { author: "Bob", timestamp: dayOne, subject: "B1" }),
+      commit("c".repeat(40), { author: "Alice", timestamp: dayOne, subject: "A2" }),
+      commit("d".repeat(40), { author: "Alice", timestamp: dayTwo, subject: "A3" }),
+      commit("e".repeat(40), { author: "Bob", timestamp: dayTwo, subject: "B2" }),
+    ];
+    const byDay = buildHistoryGroups(commits, "day");
+    assert.deepEqual(
+      byDay.map((group) => [group.key, group.commits.map((entry) => entry.subject)]),
+      [
+        ["2024-01-05", ["A1", "B1", "A2"]],
+        ["2024-01-06", ["A3", "B2"]],
+      ],
+    );
+    const byAuthor = buildHistoryGroups(
+      [
+        commit("1".repeat(40), { author: "Alice", subject: "A1" }),
+        commit("2".repeat(40), { author: "Alice", subject: "A2" }),
+        commit("3".repeat(40), { author: "Bob", subject: "B1" }),
+        commit("4".repeat(40), { author: "Alice", subject: "A3" }),
+      ],
+      "author",
+    );
+    assert.deepEqual(
+      byAuthor.map((group) => [group.key, group.commits.map((entry) => entry.subject)]),
+      [
+        ["Alice", ["A1", "A2"]],
+        ["Bob", ["B1"]],
+        ["Alice", ["A3"]],
+      ],
+    );
+  });
+
+  test("highlights matching tokens case-insensitively, longest first", () => {
+    assert.deepEqual(highlightSegments("", ["fix"]), []);
+    assert.deepEqual(highlightSegments("Fix login bug", []), [{ text: "Fix login bug", matched: false }]);
+    assert.deepEqual(highlightSegments("Fix login bug", ["", "  "]), [{ text: "Fix login bug", matched: false }]);
+    assert.deepEqual(highlightSegments("Fix login bug", ["login", "fix"]), [
+      { text: "Fix", matched: true },
+      { text: " ", matched: false },
+      { text: "login", matched: true },
+      { text: " bug", matched: false },
+    ]);
+    assert.deepEqual(highlightSegments("aaaa", ["aa", "aaa"]), [
+      { text: "aaa", matched: true },
+      { text: "a", matched: false },
+    ]);
+    assert.deepEqual(highlightSegments("no match", ["xyz"]), [
+      { text: "no match", matched: false },
+    ]);
   });
 });

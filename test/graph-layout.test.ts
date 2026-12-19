@@ -17,6 +17,7 @@ function commit(id: string, parents: string[] = []): GitCommit {
     parents,
     author: "Test Author",
     date: "now",
+    timestamp: 0,
     refs: [],
     subject: id,
     body: "",

@@ -33,21 +33,38 @@ import {
   JUMP_HIGHLIGHT_MS,
   ORDER_LABEL_KEYS,
   SEARCH_DEBOUNCE_MS,
-  SEARCH_RESULT_LIMIT,
+  SEARCH_PAGE_SIZE,
   colorForSlot,
   localizeError,
   refBranchName,
 } from "./git-tree-helpers";
 import {
   buildCommitSearchIndex,
-  commitSearchTokens,
+  buildHistoryGroups,
+  dayKey,
   filterBranches,
-  limitSearchResults,
-  matchCommitHashes,
+  matchCommitFilters,
 } from "./git-tree-filters";
+import {
+  addSearchToken,
+  parseCommitSearchQuery,
+  quoteSearchValue,
+  removeSearchToken,
+} from "./git-tree-search-query";
 import { GitTreeHistoryHeader } from "./git-tree-history-header";
 import { createGitTreeStyles } from "./git-tree-styles";
 import { useGitTreeI18n, type LanguagePreference } from "./i18n";
+
+type HistoryListItem =
+  | {
+      type: "header";
+      key: string;
+      groupKey: string;
+      label: string;
+      count: number;
+      collapsed: boolean;
+    }
+  | { type: "commit"; row: GraphRow };
 
 export function GitTreePanel({
   theme,
@@ -71,10 +88,14 @@ export function GitTreePanel({
   const [branchMenuOpen, setBranchMenuOpen] = useState(false);
   const [branchSearch, setBranchSearch] = useState("");
   const [historyOrder, setHistoryOrder] = useState<GitHistoryOrder>("newest");
+  const [noMerges, setNoMerges] = useState(false);
+  const [firstParent, setFirstParent] = useState(false);
   const [orderMenuOpen, setOrderMenuOpen] = useState(false);
   const [languageMenuOpen, setLanguageMenuOpen] = useState(false);
   const [commitSearch, setCommitSearch] = useState("");
   const [debouncedCommitSearch, setDebouncedCommitSearch] = useState("");
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+  const [onlyMatches, setOnlyMatches] = useState(false);
   const [pendingJump, setPendingJump] = useState<{ fullHash: string; nonce: number } | null>(
     null,
   );
@@ -84,7 +105,7 @@ export function GitTreePanel({
   } | null>(null);
   const [reduceMotion, setReduceMotion] = useState(false);
   const [compactHeaderBottom, setCompactHeaderBottom] = useState(0);
-  const listRef = useRef<FlatList<GraphRow>>(null);
+  const listRef = useRef<FlatList<HistoryListItem>>(null);
   const jumpNonceRef = useRef(0);
   const jumpHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -119,7 +140,15 @@ export function GitTreePanel({
       clearTimeout(jumpHighlightTimerRef.current);
       jumpHighlightTimerRef.current = null;
     }
-  }, [directory, branchFilter, historyOrder]);
+  }, [directory, branchFilter, historyOrder, noMerges, firstParent]);
+
+  useEffect(() => {
+    setCollapsedGroups(new Set());
+  }, [directory, branchFilter, historyOrder, noMerges, firstParent]);
+
+  useEffect(() => {
+    if (!commitSearch.trim()) setOnlyMatches(false);
+  }, [commitSearch]);
 
   useEffect(() => {
     setTitle(
@@ -147,12 +176,21 @@ export function GitTreePanel({
 
   const data = query.data;
   const commitsQuery = useInfiniteQuery({
-    queryKey: ["git-tree-commits", directory, branchFilter ?? "all", historyOrder],
+    queryKey: [
+      "git-tree-commits",
+      directory,
+      branchFilter ?? "all",
+      historyOrder,
+      noMerges,
+      firstParent,
+    ],
     queryFn: ({ pageParam }) =>
       loadGitCommits({
         directory,
         ...(branchFilter ? { branch: branchFilter } : {}),
         order: historyOrder,
+        ...(noMerges ? { noMerges: true } : {}),
+        ...(firstParent ? { firstParent: true } : {}),
         offset: pageParam,
         limit: COMMITS_PAGE_SIZE,
       }),
@@ -191,7 +229,7 @@ export function GitTreePanel({
     state: GraphLayoutState;
   } | null>(null);
   const graph = useMemo(() => {
-    if (historyOrder === "author") {
+    if (historyOrder === "author" || historyOrder === "day") {
       return {
         rows: allCommits.map((commit) => ({ commit, lane: 0, segments: [] })),
         laneCount: 1,
@@ -216,7 +254,7 @@ export function GitTreePanel({
       return { rows, laneCount: Math.max(1, state.laneCount) };
     }
 
-    const scope = `${directory}|${branchFilter ?? "all"}|${historyOrder}`;
+    const scope = `${directory}|${branchFilter ?? "all"}|${historyOrder}|${noMerges ? "nm" : ""}|${firstParent ? "fp" : ""}`;
     const cached = graphCacheRef.current;
     const firstCommit = allCommits[0] ?? null;
     let state: GraphLayoutState;
@@ -244,7 +282,133 @@ export function GitTreePanel({
       state,
     };
     return { rows: state.rows, laneCount: Math.max(1, state.laneCount) };
-  }, [allCommits, branchFilter, directory, historyOrder]);
+  }, [allCommits, branchFilter, directory, historyOrder, noMerges, firstParent]);
+
+  const localBranches = useMemo(
+    () => new Set((data?.branches ?? []).map((branch) => branch.name)),
+    [data?.branches],
+  );
+  const filteredBranches = useMemo(
+    () => filterBranches(data?.branches ?? [], branchSearch),
+    [branchSearch, data?.branches],
+  );
+
+  const trimmedCommitSearch = commitSearch.trim();
+  const searchActive = trimmedCommitSearch.length > 0;
+  const parsedSearch = useMemo(
+    () => parseCommitSearchQuery(debouncedCommitSearch),
+    [debouncedCommitSearch],
+  );
+  const graphCommits = useMemo(
+    () => graph.rows.map((row) => row.commit),
+    [graph.rows],
+  );
+  const commitSearchIndex = useMemo(
+    () => buildCommitSearchIndex(graphCommits),
+    [graphCommits],
+  );
+  const matchedHashes = useMemo(() => {
+    if (!parsedSearch.active || !parsedSearch.evaluableInGraph) return new Set<string>();
+    return matchCommitFilters(graphCommits, commitSearchIndex, parsedSearch.filters);
+  }, [commitSearchIndex, graphCommits, parsedSearch]);
+  const graphSearchActive = parsedSearch.active && parsedSearch.evaluableInGraph;
+  const onlyMatchesActive = onlyMatches && graphSearchActive;
+  const showGraph = historyOrder === "newest" || historyOrder === "oldest";
+
+  const searchQuery = useInfiniteQuery({
+    queryKey: [
+      "git-tree-search",
+      directory,
+      branchFilter ?? "all",
+      parsedSearch.filters,
+      debouncedCommitSearch,
+    ],
+    queryFn: ({ pageParam }) =>
+      searchGitCommits({
+        directory,
+        ...(parsedSearch.filters.branches.length > 0
+          ? { branches: parsedSearch.filters.branches }
+          : branchFilter
+            ? { branch: branchFilter }
+            : {}),
+        filters: parsedSearch.filters,
+        offset: pageParam,
+        limit: SEARCH_PAGE_SIZE,
+      }),
+    initialPageParam: 0,
+    getNextPageParam: (lastPage) => (lastPage.hasMore ? lastPage.nextOffset : undefined),
+    enabled: directory.length > 0 && data?.isGitRepo === true && parsedSearch.active,
+    staleTime: 30_000,
+  });
+  const searchPending =
+    searchActive &&
+    (trimmedCommitSearch !== debouncedCommitSearch ||
+      searchQuery.isPending ||
+      searchQuery.isFetching);
+  const searchResults = useMemo(
+    () => searchQuery.data?.pages.flatMap((page) => page.commits) ?? [],
+    [searchQuery.data],
+  );
+  const searchErrorPage = searchQuery.data?.pages.find((page) => page.error || page.errorCode);
+  const searchQueryError =
+    searchQuery.error instanceof Error
+      ? searchQuery.error.message
+      : searchQuery.error
+        ? String(searchQuery.error)
+        : null;
+  const searchError =
+    localizeError(t, searchErrorPage?.error, searchErrorPage?.errorCode) ?? searchQueryError;
+  const searchHasMore = searchQuery.hasNextPage ?? false;
+  const searchLoadingMore = searchQuery.isFetchingNextPage;
+
+  const displayRows = useMemo(() => {
+    if (onlyMatchesActive) {
+      return graph.rows
+        .filter((row) => matchedHashes.has(row.commit.fullHash))
+        .map((row) => ({ commit: row.commit, lane: 0, segments: [] }));
+    }
+    return graph.rows;
+  }, [graph.rows, matchedHashes, onlyMatchesActive]);
+
+  const groupKeyOf = useCallback(
+    (commit: GitCommit) => {
+      if (historyOrder === "day") return `day:${dayKey(commit.timestamp)}`;
+      if (historyOrder === "author") return `author:${commit.author}`;
+      return null;
+    },
+    [historyOrder],
+  );
+
+  const listItems = useMemo<HistoryListItem[]>(() => {
+    if (historyOrder !== "day" && historyOrder !== "author") {
+      return displayRows.map((row) => ({ type: "commit" as const, row }));
+    }
+    const rowByHash = new Map(displayRows.map((row) => [row.commit.fullHash, row]));
+    const groups = buildHistoryGroups(
+      displayRows.map((row) => row.commit),
+      historyOrder,
+    );
+    const items: HistoryListItem[] = [];
+    for (const group of groups) {
+      const groupKey = `${historyOrder}:${group.key}`;
+      const collapsed = collapsedGroups.has(groupKey);
+      items.push({
+        type: "header",
+        key: `header:${groupKey}`,
+        groupKey,
+        label: group.key,
+        count: group.commits.length,
+        collapsed,
+      });
+      if (!collapsed) {
+        for (const commit of group.commits) {
+          const row = rowByHash.get(commit.fullHash);
+          if (row) items.push({ type: "commit", row });
+        }
+      }
+    }
+    return items;
+  }, [collapsedGroups, displayRows, historyOrder]);
 
   const rowHeightFor = useCallback(
     (row: GraphRow) => {
@@ -253,31 +417,51 @@ export function GitTreePanel({
     },
     [layout.compact],
   );
+  const headerHeight = layout.compact ? 32 : 36;
+  const itemHeightFor = useCallback(
+    (item: HistoryListItem) =>
+      item.type === "header" ? headerHeight : rowHeightFor(item.row),
+    [headerHeight, rowHeightFor],
+  );
   const rowOffsets = useMemo(() => {
     const offsets: number[] = [];
     let offset = layout.compact ? compactHeaderBottom : 0;
-    for (const row of graph.rows) {
+    for (const item of listItems) {
       offsets.push(offset);
-      offset += rowHeightFor(row);
+      offset += itemHeightFor(item);
     }
     return offsets;
-  }, [graph.rows, rowHeightFor, layout.compact, compactHeaderBottom]);
+  }, [compactHeaderBottom, itemHeightFor, layout.compact, listItems]);
   const getItemLayout = useCallback(
-    (_data: ArrayLike<GraphRow> | null | undefined, index: number) => {
-      const row = graph.rows[index];
+    (_data: ArrayLike<HistoryListItem> | null | undefined, index: number) => {
+      const item = listItems[index];
       return {
-        length: row ? rowHeightFor(row) : 0,
+        length: item ? itemHeightFor(item) : 0,
         offset: rowOffsets[index] ?? 0,
         index,
       };
     },
-    [graph.rows, rowHeightFor, rowOffsets],
+    [itemHeightFor, listItems, rowOffsets],
   );
 
   useEffect(() => {
     if (!pendingJump) return;
-    const index = graph.rows.findIndex(
-      (row) => row.commit.fullHash === pendingJump.fullHash,
+    const targetCommit = allCommits.find(
+      (commit) => commit.fullHash === pendingJump.fullHash,
+    );
+    if (targetCommit) {
+      const groupKey = groupKeyOf(targetCommit);
+      if (groupKey && collapsedGroups.has(groupKey)) {
+        setCollapsedGroups((prev) => {
+          const next = new Set(prev);
+          next.delete(groupKey);
+          return next;
+        });
+        return;
+      }
+    }
+    const index = listItems.findIndex(
+      (item) => item.type === "commit" && item.row.commit.fullHash === pendingJump.fullHash,
     );
     if (index === -1) return;
     const timer = setTimeout(() => {
@@ -295,70 +479,8 @@ export function GitTreePanel({
       }, JUMP_HIGHLIGHT_MS);
     }, 0);
     return () => clearTimeout(timer);
-  }, [graph.rows, pendingJump, reduceMotion]);
+  }, [allCommits, collapsedGroups, groupKeyOf, listItems, pendingJump, reduceMotion]);
 
-  const localBranches = useMemo(
-    () => new Set((data?.branches ?? []).map((branch) => branch.name)),
-    [data?.branches],
-  );
-  const filteredBranches = useMemo(
-    () => filterBranches(data?.branches ?? [], branchSearch),
-    [branchSearch, data?.branches],
-  );
-
-  const trimmedCommitSearch = commitSearch.trim();
-  const searchActive = trimmedCommitSearch.length > 0;
-  const searchTokens = useMemo(
-    () => commitSearchTokens(debouncedCommitSearch),
-    [debouncedCommitSearch],
-  );
-  const graphCommits = useMemo(
-    () => graph.rows.map((row) => row.commit),
-    [graph.rows],
-  );
-  const commitSearchIndex = useMemo(
-    () => buildCommitSearchIndex(graphCommits),
-    [graphCommits],
-  );
-  const matchedHashes = useMemo(
-    () => matchCommitHashes(graphCommits, commitSearchIndex, searchTokens),
-    [commitSearchIndex, graphCommits, searchTokens],
-  );
-  const graphSearchActive = searchTokens.length > 0;
-
-  const searchQuery = useQuery({
-    queryKey: ["git-tree-search", directory, branchFilter ?? "all", debouncedCommitSearch],
-    queryFn: () =>
-      searchGitCommits({
-        directory,
-        ...(branchFilter ? { branch: branchFilter } : {}),
-        query: debouncedCommitSearch,
-        limit: SEARCH_RESULT_LIMIT,
-      }),
-    enabled: directory.length > 0 && data?.isGitRepo === true && debouncedCommitSearch.length > 0,
-    staleTime: 30_000,
-  });
-  const searchPending =
-    searchActive &&
-    (trimmedCommitSearch !== debouncedCommitSearch ||
-      searchQuery.isPending ||
-      searchQuery.isFetching);
-  const searchResults = useMemo(
-    () => searchQuery.data?.commits ?? [],
-    [searchQuery.data],
-  );
-  const searchHasMore = searchQuery.data?.hasMore ?? false;
-  const searchError =
-    localizeError(t, searchQuery.data?.error, searchQuery.data?.errorCode) ??
-    (searchQuery.error instanceof Error
-      ? searchQuery.error.message
-      : searchQuery.error
-        ? String(searchQuery.error)
-        : null);
-  const visibleSearchResults = useMemo(
-    () => limitSearchResults(searchResults),
-    [searchResults],
-  );
   const laneByHash = useMemo(() => {
     const map = new Map<string, number>();
     for (const row of graph.rows) map.set(row.commit.fullHash, row.lane);
@@ -374,6 +496,11 @@ export function GitTreePanel({
   const selectedCommit: GitCommit | null =
     selectedRow?.commit ?? manualSelectedCommit ?? graph.rows[0]?.commit ?? null;
 
+  const matchedRows = useMemo(
+    () => graph.rows.filter((row) => matchedHashes.has(row.commit.fullHash)),
+    [graph.rows, matchedHashes],
+  );
+
   const handleSelectCommit = useCallback((commit: GitCommit) => {
     setManualSelectedCommit(commit);
   }, []);
@@ -388,6 +515,7 @@ export function GitTreePanel({
       setPendingJump(null);
       setCommitSearch("");
       setDebouncedCommitSearch("");
+      setOnlyMatches(false);
       setManualSelectedCommit(commit);
       setOrderMenuOpen(false);
       setBranchMenuOpen(false);
@@ -444,6 +572,85 @@ export function GitTreePanel({
   const handleClearCommitSearch = () => {
     setCommitSearch("");
     setDebouncedCommitSearch("");
+    setOnlyMatches(false);
+  };
+  const handleRemoveSearchToken = (rawToken: string) => {
+    setCommitSearch((current) => removeSearchToken(current, rawToken));
+  };
+  const handleToggleMine = () => {
+    const name = data?.userName;
+    if (!name) return;
+    const existing = parsedSearch.tokens.find(
+      (token) => token.kind === "author" && token.value.toLowerCase() === name.toLowerCase(),
+    );
+    if (existing) {
+      setCommitSearch((current) => removeSearchToken(current, existing.raw));
+    } else {
+      setCommitSearch((current) =>
+        addSearchToken(current, `author:${quoteSearchValue(name)}`),
+      );
+    }
+  };
+  const handleToggleRecent = () => {
+    const existing = parsedSearch.tokens.find(
+      (token) => token.kind === "after" && token.value.toLowerCase() === "7d",
+    );
+    if (existing) {
+      setCommitSearch((current) => removeSearchToken(current, existing.raw));
+    } else {
+      setCommitSearch((current) => addSearchToken(current, "after:7d"));
+    }
+  };
+  const handleToggleCurrentBranch = () => {
+    if (!data?.branch) return;
+    setBranchFilter((current) => (current === data.branch ? null : data.branch));
+    setManualSelectedCommit(null);
+  };
+  const handleToggleNoMerges = () => {
+    setNoMerges((value) => !value);
+    setManualSelectedCommit(null);
+  };
+  const handleToggleFirstParent = () => {
+    setFirstParent((value) => !value);
+    setManualSelectedCommit(null);
+  };
+  const handleToggleOnlyMatches = () => {
+    setOnlyMatches((value) => !value);
+  };
+  const handleToggleGroup = (groupKey: string) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupKey)) next.delete(groupKey);
+      else next.add(groupKey);
+      return next;
+    });
+  };
+  const handleCycleMatch = useCallback(
+    (direction: 1 | -1) => {
+      if (matchedRows.length === 0) return;
+      const currentIndex = selectedCommit
+        ? matchedRows.findIndex((row) => row.commit.fullHash === selectedCommit.fullHash)
+        : -1;
+      const nextIndex =
+        direction === 1
+          ? (currentIndex + 1) % matchedRows.length
+          : currentIndex <= 0
+            ? matchedRows.length - 1
+            : currentIndex - 1;
+      const target = matchedRows[nextIndex]?.commit;
+      if (!target) return;
+      setManualSelectedCommit(target);
+      setPendingJump({ fullHash: target.fullHash, nonce: ++jumpNonceRef.current });
+      setOrderMenuOpen(false);
+      setBranchMenuOpen(false);
+      setLanguageMenuOpen(false);
+    },
+    [matchedRows, selectedCommit],
+  );
+  const handleLoadMoreSearch = () => {
+    if (searchHasMore && !searchQuery.isFetchingNextPage) {
+      void searchQuery.fetchNextPage();
+    }
   };
   const handleOpenLanguage = () => {
     setLanguageMenuOpen(true);
@@ -523,6 +730,19 @@ export function GitTreePanel({
     <GitTreeChangesCard styles={styles} theme={theme} t={t} status={data.status} />
   ) : null;
 
+  const userName = data?.userName ?? null;
+  const mineActive = Boolean(
+    userName &&
+      parsedSearch.tokens.some(
+        (token) =>
+          token.kind === "author" && token.value.toLowerCase() === userName.toLowerCase(),
+      ),
+  );
+  const recentActive = parsedSearch.tokens.some(
+    (token) => token.kind === "after" && token.value.toLowerCase() === "7d",
+  );
+  const currentBranchActive = Boolean(data?.branch && branchFilter === data.branch);
+
   const graphHeaderSection = data ? (
     <GitTreeHistoryHeader
       styles={styles}
@@ -549,12 +769,33 @@ export function GitTreePanel({
       searchPending={searchPending}
       searchError={searchError}
       searchResults={searchResults}
-      visibleSearchResults={visibleSearchResults}
       searchHasMore={searchHasMore}
+      searchLoadingMore={searchLoadingMore}
+      onLoadMoreSearch={handleLoadMoreSearch}
+      searchTokens={parsedSearch.tokens}
+      onRemoveSearchToken={handleRemoveSearchToken}
       selectedCommit={selectedCommit}
       onSelectSearchCommit={handleSelectSearchCommit}
       colorFor={colorFor}
       laneByHash={laneByHash}
+      userName={userName}
+      currentBranch={data.branch}
+      mineActive={mineActive}
+      recentActive={recentActive}
+      currentBranchActive={currentBranchActive}
+      noMerges={noMerges}
+      firstParent={firstParent}
+      onlyMatches={onlyMatches}
+      canOnlyMatches={graphSearchActive}
+      canNavigateMatches={graphSearchActive && matchedRows.length > 0}
+      onToggleMine={handleToggleMine}
+      onToggleRecent={handleToggleRecent}
+      onSelectCurrentBranch={handleToggleCurrentBranch}
+      onToggleNoMerges={handleToggleNoMerges}
+      onToggleFirstParent={handleToggleFirstParent}
+      onToggleOnlyMatches={handleToggleOnlyMatches}
+      onNextMatch={() => handleCycleMatch(1)}
+      onPreviousMatch={() => handleCycleMatch(-1)}
     />
   ) : null;
 
@@ -586,8 +827,36 @@ export function GitTreePanel({
     </View>
   );
 
-  const showGraph = historyOrder !== "author";
-  const renderGraphRow = ({ item: row }: { item: GraphRow }) => {
+  const graphVisible = showGraph && !onlyMatchesActive;
+  const renderHistoryItem = ({ item }: { item: HistoryListItem }) => {
+    if (item.type === "header") {
+      return (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: !item.collapsed }}
+          accessibilityLabel={
+            item.collapsed
+              ? t("groupExpandLabel", { label: item.label })
+              : t("groupCollapseLabel", { label: item.label })
+          }
+          style={styles.historyGroupHeader}
+          onPress={() => handleToggleGroup(item.groupKey)}
+        >
+          <Icon
+            name={item.collapsed ? "ChevronRight" : "ChevronDown"}
+            size={14}
+            color={theme.colors.foregroundMuted}
+          />
+          <Text numberOfLines={1} style={styles.historyGroupTitle}>
+            {item.label}
+          </Text>
+          <View style={styles.sectionCount}>
+            <Text style={styles.sectionCountText}>{item.count}</Text>
+          </View>
+        </Pressable>
+      );
+    }
+    const row = item.row;
     const rowHeight = rowHeightFor(row);
     return (
       <View style={layout.compact ? styles.graphRowCompact : undefined}>
@@ -595,8 +864,8 @@ export function GitTreePanel({
           row={row}
           rowHeight={rowHeight}
           laneWidth={laneWidth}
-          graphWidth={showGraph ? graphWidth : 0}
-          showGraph={showGraph}
+          graphWidth={graphVisible ? graphWidth : 0}
+          showGraph={graphVisible}
           theme={theme}
           palette={palette}
           localBranches={localBranches}
@@ -637,6 +906,10 @@ export function GitTreePanel({
     branchSearch,
     orderMenuOpen ? 1 : 0,
     historyOrder,
+    noMerges ? 1 : 0,
+    firstParent ? 1 : 0,
+    onlyMatches ? 1 : 0,
+    Array.from(collapsedGroups).join(","),
     data?.refreshedAt ?? "",
     refreshing ? 1 : 0,
     commitsQuery.isFetchingNextPage ? 1 : 0,
@@ -772,10 +1045,12 @@ export function GitTreePanel({
       {layout.compact ? (
         <FlatList
           ref={listRef}
-          data={graph.rows}
+          data={listItems}
           extraData={listExtraData}
-          keyExtractor={(item) => item.commit.fullHash}
-          renderItem={renderGraphRow}
+          keyExtractor={(item) =>
+            item.type === "header" ? item.key : item.row.commit.fullHash
+          }
+          renderItem={renderHistoryItem}
           getItemLayout={getItemLayout}
           onScrollToIndexFailed={(info) => {
             const offset = rowOffsets[info.index];
@@ -801,7 +1076,11 @@ export function GitTreePanel({
           }
           ListEmptyComponent={
             <View style={styles.compactGraphEmpty}>
-              <Text style={styles.mutedText}>{t("noCommitsYet")}</Text>
+              <Text style={styles.mutedText}>
+                {onlyMatchesActive
+                  ? t("noMatchingCommits", { query: commitSearch })
+                  : t("noCommitsYet")}
+              </Text>
             </View>
           }
           ListFooterComponent={
@@ -827,10 +1106,12 @@ export function GitTreePanel({
                 {graphHeaderSection}
                 <FlatList
                   ref={listRef}
-                  data={graph.rows}
+                  data={listItems}
                   extraData={listExtraData}
-                  keyExtractor={(item) => item.commit.fullHash}
-                  renderItem={renderGraphRow}
+                  keyExtractor={(item) =>
+                    item.type === "header" ? item.key : item.row.commit.fullHash
+                  }
+                  renderItem={renderHistoryItem}
                   getItemLayout={getItemLayout}
                   onScrollToIndexFailed={(info) => {
                     const offset = rowOffsets[info.index];
@@ -842,7 +1123,9 @@ export function GitTreePanel({
                   keyboardShouldPersistTaps="handled"
                   ListEmptyComponent={
                     <Text style={[styles.mutedText, styles.graphEmptyText]}>
-                      {t("noCommitsYet")}
+                      {onlyMatchesActive
+                        ? t("noMatchingCommits", { query: commitSearch })
+                        : t("noCommitsYet")}
                     </Text>
                   }
                   ListFooterComponent={loadMoreFooter}
